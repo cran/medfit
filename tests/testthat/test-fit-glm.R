@@ -389,6 +389,62 @@ test_that("se_type = 'sandwich' yields HC vcov; estimates unchanged", {
   )
 })
 
+test_that("se_type = 'sandwich' reaches the four-way (interaction) path", {
+  skip_if_not_installed("sandwich")
+  set.seed(321)
+  n <- 400
+  X <- rbinom(n, 1, 0.5)
+  M <- 0.5 * X + rnorm(n)
+  Y <- 0.3 * X + 0.4 * M + 0.3 * X * M + rnorm(n, sd = 0.5 + 2 * X)
+  d <- data.frame(X = X, M = M, Y = Y)
+
+  mod <- fit_mediation(Y ~ X * M, M ~ X, data = d,
+                       treatment = "X", mediator = "M")
+  sw <- fit_mediation(Y ~ X * M, M ~ X, data = d,
+                      treatment = "X", mediator = "M", se_type = "sandwich")
+
+  expect_s3_class(sw, "medfit::InteractionMediationData")
+  expect_equal(mod@estimates, sw@estimates)
+  # Previously the four-way worker hardcoded stats::vcov, so these matched.
+  expect_false(isTRUE(all.equal(mod@vcov, sw@vcov)))
+  gy <- stats::glm(Y ~ X * M, data = d)
+  expect_equal(
+    unname(sqrt(sw@vcov["theta3", "theta3"])),
+    unname(sqrt(sandwich::vcovHC(gy)["X:M", "X:M"]))
+  )
+})
+
+test_that("a supplied vcov_fun reaches the serial and parallel workers", {
+  skip_if_not_installed("sandwich")
+  set.seed(99)
+  n <- 400
+  X <- rbinom(n, 1, 0.5)
+  M1 <- 0.5 * X + rnorm(n)
+  M2 <- 0.4 * M1 + 0.2 * X + rnorm(n)
+  Y <- 0.3 * M2 + 0.2 * M1 + 0.2 * X + rnorm(n, sd = 0.5 + 2 * X)
+  d <- data.frame(X = X, M1 = M1, M2 = M2, Y = Y)
+  hc <- function(m) sandwich::vcovHC(m)
+
+  serial <- function(vf) {
+    extract_mediation(lm(M1 ~ X, d), model_y = lm(Y ~ X + M1 + M2, d),
+                      treatment = "X", mediator = c("M1", "M2"),
+                      mediator_models = list(lm(M2 ~ X + M1, d)),
+                      vcov_fun = vf)
+  }
+  s_hc <- serial(hc)
+  expect_false(isTRUE(all.equal(serial(stats::vcov)@vcov, s_hc@vcov)))
+  expect_equal(unname(sqrt(s_hc@vcov["b", "b"])),
+               unname(sqrt(hc(lm(Y ~ X + M1 + M2, d))["M2", "M2"])))
+
+  parallel <- function(vf) {
+    extract_mediation(lm(M1 ~ X, d), model_y = lm(Y ~ X + M1 + M2, d),
+                      treatment = "X", mediator = c("M1", "M2"),
+                      mediator_models = list(lm(M2 ~ X, d)),
+                      structure = "parallel", vcov_fun = vf)
+  }
+  expect_false(isTRUE(all.equal(parallel(stats::vcov)@vcov, parallel(hc)@vcov)))
+})
+
 test_that("se_type defaults to model-based", {
   set.seed(7)
   d <- data.frame(X = rnorm(150), M = rnorm(150), Y = rnorm(150))
@@ -398,4 +454,62 @@ test_that("se_type defaults to model-based", {
     mediator = "M", se_type = "model"
   )
   expect_equal(default@vcov, model@vcov)
+})
+
+# --- Dispatch extension: engine_args / "regmedint" choice (Ext C, Phase 1) ---
+
+test_that("engine_args default leaves the glm engine output unchanged", {
+  set.seed(123)
+  n <- 200
+  X <- rnorm(n)
+  M <- 0.5 * X + rnorm(n)
+  Y <- 0.3 * X + 0.4 * M + rnorm(n)
+  d <- data.frame(X = X, M = M, Y = Y)
+
+  omitted <- fit_mediation(Y ~ X + M, M ~ X, data = d, treatment = "X", mediator = "M")
+  explicit <- fit_mediation(Y ~ X + M, M ~ X,
+    data = d, treatment = "X", mediator = "M",
+    engine_args = list()
+  )
+  # glm ignores engine_args entirely: a populated list must not change output
+  ignored <- fit_mediation(Y ~ X + M, M ~ X,
+    data = d, treatment = "X", mediator = "M",
+    engine_args = list(interaction = TRUE)
+  )
+
+  expect_identical(omitted@estimates, explicit@estimates)
+  expect_identical(omitted@vcov, explicit@vcov)
+  expect_identical(omitted@estimates, ignored@estimates)
+  expect_identical(omitted@vcov, ignored@vcov)
+})
+
+test_that("engine_args must be a uniquely-named list", {
+  set.seed(1)
+  d <- data.frame(X = rnorm(50), M = rnorm(50), Y = rnorm(50))
+  expect_error(
+    fit_mediation(Y ~ X + M, M ~ X,
+      data = d, treatment = "X", mediator = "M",
+      engine_args = "interaction"
+    ),
+    "engine_args"
+  )
+  expect_error(
+    fit_mediation(Y ~ X + M, M ~ X,
+      data = d, treatment = "X", mediator = "M",
+      engine_args = list(a0 = 0, a0 = 1)
+    ),
+    "engine_args"
+  )
+})
+
+test_that("engine = 'regmedint' dispatches to its adapter", {
+  skip_if_not_installed("regmedint")
+  set.seed(2)
+  d <- data.frame(X = rbinom(50, 1, 0.5), M = rnorm(50), Y = rnorm(50))
+  fit <- fit_mediation(Y ~ X + M, M ~ X,
+    data = d, treatment = "X", mediator = "M",
+    engine = "regmedint"
+  )
+  expect_s7_class(fit, MediationData)
+  expect_equal(fit@source_package, "regmedint")
 })

@@ -7,7 +7,7 @@
 extract_mediation(object, ...)
 }
 \arguments{
-\item{object}{Fitted model object (lm, glm, lavaan, etc.)}
+\item{object}{Fitted model object (lm, glm, lavaan, lmerMod, or a \link{SEMFit})}
 
 \item{...}{Additional arguments passed to methods. Common arguments include:
 \itemize{
@@ -17,51 +17,179 @@ extract_mediation(object, ...)
 }}
 }
 \value{
-A \link{MediationData} object containing:
-\itemize{
-\item Path coefficients (a, b, c')
-\item Full parameter vector and variance-covariance matrix
-\item Residual variances (for Gaussian models)
-\item Variable names and metadata
-\item Original data (if available)
-}
+An S7 object whose class depends on the mediation structure (see
+Details): \link{MediationData}, \link{InteractionMediationData},
+\link{SerialMediationData}, \link{ParallelMediationData}, \link{JointMediationData}, or
+\link{ClusterMediationData}.
+Each carries the path coefficients, the full parameter vector and its
+variance-covariance matrix, residual standard deviations (for Gaussian
+models), variable names, and the original data when available.
 }
 \description{
 Generic function to extract mediation structure (a, b, c' paths and
 variance-covariance matrices) from fitted models. This function provides
 a unified interface for extracting mediation information from various
-model types (lm, glm, lavaan, lmer, brms, etc.).
+model types (lm, glm, lavaan, lmer, and a \link{SEMFit} from the sem engine).
 }
 \details{
 The \code{extract_mediation()} generic provides methods for different model types:
 \itemize{
 \item \strong{lm/glm}: Extract from linear and generalized linear models
 \item \strong{lavaan}: Extract from structural equation models
-\item \strong{lmerMod}: Extract from mixed-effects models (future)
+\item \strong{lmerMod}: Extract from two linear mixed models for a treatment assigned
+to whole clusters, as a \link{ClusterMediationData}: the mediator model is
+\code{object}, the outcome model is \code{model_y}, and \code{cluster} names the cluster
+variable. Both models must be fitted to the same rows; the cluster means
+must be computed on those rows, and a pair of fits that kept different
+individuals is an error (best effort: it compares the data row names the
+fits kept, so it cannot see a mismatch between frames whose row names were
+both reset)
+\item \strong{SEMFit}: Extract from a model fitted by \code{\link[=fit_sem]{fit_sem()}} (the sem engine,
+medfit's own maximum-likelihood SEM fitter), with the same arguments and structures as
+the lavaan method. A treatment-by-mediator product written \code{x:m} (or \code{m:x})
+in the outcome equation gives the four-way decomposition, stored under the
+canonical name \code{m:x}; without it \code{decomposition = "four_way"} is refused
+by name. \verb{interaction =} takes that product written with \code{:}. A fit from
+\code{fit_sem(missing = "fiml")} extracts to a \code{FIMLMediationData} object for the
+three-variable model and for the bounded one- and two-covariate models (see
+the Bounded FIML section of \code{\link[=fit_sem]{fit_sem()}}). With covariates, \code{treatment} may
+name any exogenous variable when no outcome path is fixed at zero; with
+exactly one outcome path fixed at zero, that variable is the treatment. The
+other exogenous variables are the covariates; three or more covariates, a
+covariate on one equation only and every other structure are refused.
+A fit with two parallel mediators extracts to a \code{FIMLParallelMediationData}
+object when \code{mediator} names both mediators (\code{structure = "parallel"} or
+\code{"auto"}); it carries the full covariance of the paths, and a refusal has
+class \code{medfit_error_fiml_extract_unsupported}. With one or two covariates
+the same rules as for the one-mediator covariate fits choose the treatment.
+A two-mediator serial fit (the saturated graph or the pure chain, with no,
+one or two covariates) extracts to a \code{FIMLSerialMediationData} object when \code{mediator}
+names both mediators in the fitted order (a reversed order is refused with
+the same class); it carries the full covariance of \code{a}, \code{a2}, \code{d1}, \code{b1}, \code{b}
+and \code{c_prime} (saturated) or of \code{a}, \code{d1}, \code{b} and \code{c_prime} (chain).
 \item \strong{brmsfit}: Extract from Bayesian models (future)
 }
 
 Note: OpenMx extraction is planned for a future release.
 
-All methods return a standardized \link{MediationData} object that can be used
-with other medfit functions and dependent packages (probmed, RMediation,
-medrobust).
+The returned objects share one interface (\code{\link[=nie]{nie()}}, \code{\link[=nde]{nde()}}, \code{\link[=te]{te()}},
+\code{\link[=confint]{confint()}}, \code{\link[=bootstrap_mediation]{bootstrap_mediation()}}, ...) for use by other medfit functions
+and dependent packages (probmed, RMediation, medrobust).
+
+The class returned depends on the structure. A single mediator gives a
+\link{MediationData} object, or an \link{InteractionMediationData} object when the
+outcome model has a treatment-by-mediator term. A \code{mediator} vector of
+length two or more gives a \link{SerialMediationData} or \link{ParallelMediationData}
+object; for lm/glm fits whose outcome model has a treatment-by-mediator term
+written with \code{:} or \code{*}, it gives a \link{JointMediationData} object with the
+joint natural effects of the mediators. Any other product term in a
+multi-mediator fit errors.
+\subsection{Arguments for lm and glm models}{
+
+With \code{object} the fitted mediator model (the first mediator's model for
+several mediators), the lm/glm method takes:
+\itemize{
+\item \code{model_y}: the fitted outcome model. With several mediators include every
+mediator, not only the last: omitting one that also affects the outcome
+biases the others' coefficients.
+\item \code{treatment}: name of the treatment variable.
+\item \code{mediator}: name of the mediator, or an ordered character vector of two or
+more mediator names.
+\item \code{mediator_models}: list of the fitted models for mediators 2 to k, in
+order; required whenever \code{mediator} has length two or more.
+\item \code{structure}: \code{"auto"} (default), \code{"serial"}, or \code{"parallel"}; \code{"auto"}
+classifies the mediators from the mediator models.
+\item \code{decomposition}: \code{"auto"} (default) uses the four-way decomposition when
+a single mediator's outcome model has a treatment-by-mediator term;
+\code{"four_way"} requires that term; \code{"two_way"} ignores it and returns a
+\link{MediationData} object.
+\item \code{m_star}: the reference mediator level for the controlled direct effect
+(default 0; for \link{JointMediationData} a scalar or a vector named by the
+interacting mediators).
+\item \code{vcov_fun}: function returning each model's covariance matrix (default
+\code{\link[stats:vcov]{stats::vcov()}}; for example \code{sandwich::vcovHC}). Not supported for
+\link{JointMediationData}.
+\item \code{outcome}, \code{data}: optional; detected from the models when omitted.
+}
+
+The lavaan method takes a fitted lavaan model and the variable names; see
+\code{?extract_mediation_lavaan} for its arguments.
+}
+
+\subsection{Covariance of the estimates}{
+
+For lm/glm fits, each equation's block of \verb{@vcov} is that model's own
+covariance. The blocks for different equations are stored as zero. This is
+exact for simple mediation, serial chains, and the four-way model, whose
+later equations contain every regressor of the earlier ones, but for
+parallel mediators it leaves out the covariance between their \code{a} paths.
+\link{JointMediationData} stores the full stacked least-squares covariance, and a
+lavaan fit estimates all equations jointly, so for the same data the
+intervals can differ between engines.
+
+The four-way effects that contain a covariate mean (\code{int_ref}, the NDE and
+the total effect) treat that mean as a fixed constant, so their standard
+errors and intervals are conditional on the observed covariates. They omit
+the sampling variance of the estimated mean, \code{theta3 * gamma} times the
+variance of the covariate mean, so they can understate the uncertainty of a
+population-average effect. CDE, \code{int_med}, PIE and the NIE do not depend on
+the mean. For population-average standard errors set
+\code{options(medfit.covariate_mean_variance = TRUE)}: \code{tidy()} and \code{confint()} then add the
+variance of the estimated covariate mean,
+\code{(theta3 * gamma)^2} times the variance of the covariate mean (case-weighted
+when the fit has weights), to \code{int_ref}, the NDE and the total effect; the
+default stays conditional, as lavaan's \verb{:=} and the glm route are. Or
+resample rows with \code{\link[=bootstrap_mediation]{bootstrap_mediation()}} (\code{method = "nonparametric"}).
+}
+
+\subsection{Coefficient names}{
+
+The simple single-mediator \link{MediationData} from lm/glm fits names three
+coefficients \verb{m_<treatment>}, \verb{y_<mediator>} and \verb{y_<treatment>}
+(\code{m_X}, \code{y_M} and \code{y_X} for variables \code{X} and \code{M}), and code that looks
+coefficients up by name, such as the parametric bootstrap in probmed, relies on
+them. The lavaan method adds the same three names to \verb{@estimates} and
+\verb{@vcov} for an observed, continuous treatment, mediator and outcome. Each is
+a second name for the \code{a}, \code{b} or \code{c_prime} path, with the same estimate and
+covariances, appended after the existing rows. A lavaan fit with a latent or
+ordered treatment, mediator or outcome, and any extraction with
+\code{standardized = TRUE}, gets none of the three and works with the plugin
+estimators only. Serial, parallel and four-way objects are not
+affected.
+}
 }
 \examples{
 \donttest{
-# Simulate data with a single mediator (X -> M -> Y)
-set.seed(123)
-n <- 200
-X <- rnorm(n)
-M <- 0.5 * X + rnorm(n)
-Y <- 0.3 * M + 0.2 * X + rnorm(n)
-dat <- data.frame(X = X, M = M, Y = Y)
-
-# Extract the mediation structure from fitted lm models
-fit_m <- lm(M ~ X, data = dat)
-fit_y <- lm(Y ~ X + M, data = dat)
+# Extract the mediation structure from fitted lm models, using the
+# simulated mediation_demo data bundled with medfit
+fit_m <- lm(mediator1 ~ treatment + covariate1 + covariate2,
+            data = mediation_demo)
+fit_y <- lm(outcome ~ treatment + mediator1 + covariate1 + covariate2,
+            data = mediation_demo)
 med_data <- extract_mediation(fit_m, model_y = fit_y,
-                              treatment = "X", mediator = "M")
+                              treatment = "treatment", mediator = "mediator1")
+}
+
+\donttest{
+if (requireNamespace("lme4", quietly = TRUE)) {
+# Treatment assigned to whole clusters (needs lme4); formulas hold fixed
+# effects only, the engine adds the random cluster intercept
+set.seed(1)
+J <- 30
+id <- rep(seq_len(J), each = 6)
+cdat <- data.frame(school = factor(id), X = sample(rep(0:1, J / 2))[id])
+cdat$M <- 0.5 * cdat$X + rnorm(J, sd = 0.5)[id] + rnorm(J * 6)
+cdat$Y <- 0.2 * cdat$X + 0.4 * cdat$M + rnorm(J, sd = 0.5)[id] + rnorm(J * 6)
+# The outcome model carries the mediator as its within-cluster deviation
+# plus the observed cluster mean
+cdat$M_bar <- ave(cdat$M, cdat$school)
+cdat$M_w <- cdat$M - cdat$M_bar
+fit_m <- lme4::lmer(M ~ X + (1 | school), data = cdat)
+fit_y <- lme4::lmer(Y ~ X + M_w + M_bar + (1 | school), data = cdat)
+cluster_med <- extract_mediation(fit_m, model_y = fit_y, treatment = "X",
+                                 mediator = "M", cluster = "school")
+nie(cluster_med)
+}
 }
 
 }

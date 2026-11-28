@@ -29,6 +29,20 @@
   invisible(TRUE)
 }
 
+# The IPW nudge, shared by the glm and native engines: model-based SEs are not valid under inverse-probability
+# weighting. Once per session so tight refit loops are not spammed.
+.notify_ipw_model_se <- function() {
+  .notify_once(
+    "ipw_model_se",
+    paste0(
+      "medfit: `weights` supplied with `se_type = \"model\"`. ",
+      "Model-based standard errors are not valid under inverse-probability ",
+      "weighting; pass `se_type = \"sandwich\"` for robust (HC) SEs. ",
+      "(Shown once per session.)"
+    )
+  )
+}
+
 # Show-method body for S7 classes whose `show` is registered in `.onLoad()`.
 # Kept as a named top-level function (not an inline body in `.onLoad`) so the
 # `print()` call is not seen as a startup message by R CMD check.
@@ -37,19 +51,33 @@
 }
 
 .onLoad <- function(libname, pkgname) {
+  .register_s4_unions()
   # Register S7 classes with S4 system
   # This must happen before methods_register() to avoid
 
   # "Class has not been registered with S4" errors
   S7::S4_register(MediationData)
+  S7::S4_register(FIMLMediationData)
+  S7::S4_register(FIMLParallelMediationData)
+  S7::S4_register(FIMLSerialMediationData)
   S7::S4_register(SerialMediationData)
   S7::S4_register(ParallelMediationData)
   S7::S4_register(InteractionMediationData)
+  S7::S4_register(JointMediationData)
+  S7::S4_register(ClusterMediationData)
+  S7::S4_register(TwoLevelMediationData)
+  S7::S4_register(TwoLevelParallelMediationData)
   S7::S4_register(BootstrapResult)
+  S7::S4_register(SEMFit)
 
   # Register S7 methods for dispatch
-  # This is required for methods on generics from other packages
-  S7::methods_register()
+  # This is required for methods on generics from other packages. Development S7 (> 0.2.2) replaces
+  # `methods_register()` with `S7_on_load()`; S7 0.2.2 and earlier have only the old function.
+  if ("S7_on_load" %in% getNamespaceExports("S7")) {
+    getExportedValue("S7", "S7_on_load")()
+  } else {
+    S7::methods_register()
+  }
 
   # `show` is an S4 generic; registering an S7 method for it requires the class
   # to be S4-registered first, so it cannot live at source time in classes.R
@@ -61,31 +89,48 @@
   show <- methods::show
   S7::method(show, ParallelMediationData) <- .show_via_print
   S7::method(show, InteractionMediationData) <- .show_via_print
+  S7::method(show, JointMediationData) <- .show_via_print
+  S7::method(show, ClusterMediationData) <- .show_via_print
+  S7::method(show, TwoLevelMediationData) <- .show_via_print
+  S7::method(show, TwoLevelParallelMediationData) <- .show_via_print
+  S7::method(show, SEMFit) <- .show_via_print
 
   # Explicitly register the S3 print method for `mediation_effect`.
   #
   # `mediation_effect` is a lightweight S3 class layered on top of `numeric`
   # (objects returned by nie()/nde()/te()/pm()). Because `print` is an
   # internal generic and the object's implicit class includes the base
-  # `numeric` type, S3 dispatch to `print.mediation_effect` can fail to find
+  # `numeric` type, S3 dispatch to `print_mediation_effect` can fail to find
   # the method via the package's own method table -- `print()` then silently
   # falls back to `print.default`, showing the bare numeric value and the
   # raw class/type attributes instead of the formatted label.
   #
   # Registering the method here, into the standard S3 dispatch table,
-  # guarantees `print()` reaches `print.mediation_effect` regardless of how
+  # guarantees `print()` reaches `print_mediation_effect` regardless of how
   # the package is loaded (installed or via load_all()).
-  registerS3method("print", "mediation_effect", print.mediation_effect)
+  registerS3method("print", "mediation_effect", print_mediation_effect)
+  registerS3method("print", "medfit_lr_comparison", print_lr_comparison)
+  registerS3method("print", "twolevel_equal_indirect", print.twolevel_equal_indirect)
 
   # Same issue for the `summary.*` print methods. `summary()` on the S7 data
-  # objects returns a plain S3-classed list (e.g. class "summary.MediationData"),
+  # objects returns a plain S3-classed list (e.g. class "summary_MediationData"),
   # but the `S3method(print, summary.*)` NAMESPACE directives are not activated
   # once `print` participates in S7 dispatch -- `print(summary(x))` then falls
   # back to `print.default` and dumps the raw list instead of the formatted
   # summary. Registering them here restores dispatch (installed or load_all()).
-  registerS3method("print", "summary.MediationData", print.summary.MediationData)
-  registerS3method("print", "summary.BootstrapResult", print.summary.BootstrapResult)
-  registerS3method("print", "summary.SerialMediationData", print.summary.SerialMediationData)
+  registerS3method("print", "summary_MediationData", print_summary_mediation_data)
+  registerS3method("print", "summary_BootstrapResult", print_summary_bootstrap_result)
+  registerS3method("print", "summary_SerialMediationData", print_summary_serial_mediation_data)
+  registerS3method("print", "summary_JointMediationData", print_summary_joint_mediation_data)
+  registerS3method("print", "summary_ClusterMediationData", print_summary_cluster_mediation_data)
+  registerS3method("print", "summary_TwoLevelMediationData", print_summary_twolevel_mediation_data)
+  registerS3method("print", "summary_TwoLevelParallelMediationData",
+                   print_summary_twolevel_parallel)
+  registerS3method("print", "summary_SEMFit", print_summary_semfit)
+
+  # tidy()/glance() methods for S7 objects (function names avoid dots, so NAMESPACE directives cannot register them)
+  registerS3method("tidy", "S7_object", tidy_s7_object, envir = asNamespace("generics"))
+  registerS3method("glance", "S7_object", glance_s7_object, envir = asNamespace("generics"))
 
   # Register extraction methods for suggested packages (S4 classes)
   # lavaan is in Suggests, so we register dynamically if available
@@ -98,5 +143,26 @@
     })
   }
 
+  # Same for lme4's merMod (cluster-level mediation from mixed models)
+  if (requireNamespace("lme4", quietly = TRUE)) {
+    tryCatch({
+      .register_lmer_method()
+    }, error = function(e) {
+      invisible(NULL)
+    })
+  }
+
   # Note: OpenMx integration postponed to future release
+}
+
+# Remove the method registrations and foreign generic aliases when the namespace unloads (S7 > 0.2.2 only).
+.onUnload <- function(libpath) {
+  if ("S7_on_unload" %in% getNamespaceExports("S7")) {
+    getExportedValue("S7", "S7_on_unload")()
+  }
+}
+
+# Build-time hook that records the `method<-()` placeholders (S7 > 0.2.2 only).
+if ("S7_on_build" %in% getNamespaceExports("S7")) {
+  getExportedValue("S7", "S7_on_build")()
 }

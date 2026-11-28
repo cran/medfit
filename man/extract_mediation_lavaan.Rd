@@ -46,12 +46,26 @@ length >= 2. \code{"auto"} infers it from the SEM's regression rows: a mediator
 regressed on another mediator implies \code{"serial"}, otherwise \code{"parallel"}.
 The explicit values are authoritative and skip detection.}
 
+\item{decomposition}{Character: \code{"auto"} (default) uses the four-way
+decomposition when a single mediator's outcome equation has a
+treatment-by-mediator product; \code{"four_way"} requires that product;
+\code{"two_way"} ignores it.}
+
+\item{interaction}{Optional character: name of the product column in the
+outcome equation (lavaan takes the product as a data column). When \code{NULL},
+\code{treatment:mediator} and \code{mediator:treatment} are tried.}
+
+\item{m_star}{Numeric scalar: reference mediator level for the controlled
+direct effect in the four-way decomposition (default 0).}
+
 \item{...}{Additional arguments (ignored)}
 }
 \value{
-A \link{MediationData} object; a \link{SerialMediationData} object when
-\code{mediator} is a length >= 2 vector resolving to a serial chain; or a
-\code{ParallelMediationData} object when it resolves to parallel mediation.
+A \link{MediationData} object; an \link{InteractionMediationData} object when
+a single mediator's outcome equation has a treatment-by-mediator product;
+a \link{SerialMediationData} object when \code{mediator} is a length >= 2 vector
+resolving to a serial chain; or a \link{ParallelMediationData} object when it
+resolves to parallel mediation.
 }
 \description{
 Internal function for extracting mediation structure from lavaan models.
@@ -97,6 +111,19 @@ by variable names. This requires specifying \code{treatment}, \code{mediator},
 and \code{outcome} arguments.
 }
 }
+\section{Limits}{
+
+A two-level fit (\code{lavaan::sem(..., cluster = )} with \verb{level:} blocks) returns a \link{TwoLevelMediationData}
+object with the a, b and c' paths at the within and the between level (linear paths, no products,
+\code{standardized = FALSE}); see that class for the identification rules. Two or more mediators return a
+\link{TwoLevelParallelMediationData} object (experimental); serial mediators, a covariate passed as a mediator,
+and duplicate or overlapping roles are refused with \code{medfit_error_twolevel_unsupported}. Fits with more than two
+levels are refused with the classed error \code{medfit_error_lavaan_multilevel}; extraction would otherwise
+read the within level only.
+Multigroup fits (\verb{group =}) are refused with \code{medfit_error_lavaan_multigroup}; extraction would otherwise
+return the first group's paths with the total sample size.
+}
+
 \examples{
 \donttest{
 if (requireNamespace("lavaan", quietly = TRUE)) {

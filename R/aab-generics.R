@@ -2,8 +2,6 @@
 #
 # This file defines the core S7 generics:
 # - extract_mediation(): Extract mediation structure from fitted models
-# - fit_mediation(): Fit mediation models
-# - bootstrap_mediation(): Perform bootstrap inference
 
 #' Extract Mediation Structure from Fitted Models
 #'
@@ -11,50 +9,177 @@
 #' Generic function to extract mediation structure (a, b, c' paths and
 #' variance-covariance matrices) from fitted models. This function provides
 #' a unified interface for extracting mediation information from various
-#' model types (lm, glm, lavaan, lmer, brms, etc.).
+#' model types (lm, glm, lavaan, lmer, and a [SEMFit] from the sem engine).
 #'
-#' @param object Fitted model object (lm, glm, lavaan, etc.)
+#' @param object Fitted model object (lm, glm, lavaan, lmerMod, or a [SEMFit])
 #' @param ... Additional arguments passed to methods. Common arguments include:
 #'   - `treatment`: Character string specifying treatment variable name
 #'   - `mediator`: Character string specifying mediator variable name
 #'   - Method-specific arguments (see individual method documentation)
 #'
-#' @return A [MediationData] object containing:
-#'   - Path coefficients (a, b, c')
-#'   - Full parameter vector and variance-covariance matrix
-#'   - Residual variances (for Gaussian models)
-#'   - Variable names and metadata
-#'   - Original data (if available)
+#' @return An S7 object whose class depends on the mediation structure (see
+#'   Details): [MediationData], [InteractionMediationData],
+#'   [SerialMediationData], [ParallelMediationData], [JointMediationData], or
+#'   [ClusterMediationData].
+#'   Each carries the path coefficients, the full parameter vector and its
+#'   variance-covariance matrix, residual standard deviations (for Gaussian
+#'   models), variable names, and the original data when available.
 #'
 #' @details
 #' The `extract_mediation()` generic provides methods for different model types:
 #'
 #' - **lm/glm**: Extract from linear and generalized linear models
 #' - **lavaan**: Extract from structural equation models
-#' - **lmerMod**: Extract from mixed-effects models (future)
+#' - **lmerMod**: Extract from two linear mixed models for a treatment assigned
+#'   to whole clusters, as a [ClusterMediationData]: the mediator model is
+#'   `object`, the outcome model is `model_y`, and `cluster` names the cluster
+#'   variable. Both models must be fitted to the same rows; the cluster means
+#'   must be computed on those rows, and a pair of fits that kept different
+#'   individuals is an error (best effort: it compares the data row names the
+#'   fits kept, so it cannot see a mismatch between frames whose row names were
+#'   both reset)
+#' - **SEMFit**: Extract from a model fitted by [fit_sem()] (the sem engine,
+#'   medfit's own maximum-likelihood SEM fitter), with the same arguments and structures as
+#'   the lavaan method. A treatment-by-mediator product written `x:m` (or `m:x`)
+#'   in the outcome equation gives the four-way decomposition, stored under the
+#'   canonical name `m:x`; without it `decomposition = "four_way"` is refused
+#'   by name. `interaction =` takes that product written with `:`. A fit from
+#'   `fit_sem(missing = "fiml")` extracts to a `FIMLMediationData` object for the
+#'   three-variable model and for the bounded one- and two-covariate models (see
+#'   the Bounded FIML section of [fit_sem()]). With covariates, `treatment` may
+#'   name any exogenous variable when no outcome path is fixed at zero; with
+#'   exactly one outcome path fixed at zero, that variable is the treatment. The
+#'   other exogenous variables are the covariates; three or more covariates, a
+#'   covariate on one equation only and every other structure are refused.
+#'   A fit with two parallel mediators extracts to a `FIMLParallelMediationData`
+#'   object when `mediator` names both mediators (`structure = "parallel"` or
+#'   `"auto"`); it carries the full covariance of the paths, and a refusal has
+#'   class `medfit_error_fiml_extract_unsupported`. With one or two covariates
+#'   the same rules as for the one-mediator covariate fits choose the treatment.
+#'   A two-mediator serial fit (the saturated graph or the pure chain, with no,
+#'   one or two covariates) extracts to a `FIMLSerialMediationData` object when `mediator`
+#'   names both mediators in the fitted order (a reversed order is refused with
+#'   the same class); it carries the full covariance of `a`, `a2`, `d1`, `b1`, `b`
+#'   and `c_prime` (saturated) or of `a`, `d1`, `b` and `c_prime` (chain).
 #' - **brmsfit**: Extract from Bayesian models (future)
 #'
 #' Note: OpenMx extraction is planned for a future release.
 #'
-#' All methods return a standardized [MediationData] object that can be used
-#' with other medfit functions and dependent packages (probmed, RMediation,
-#' medrobust).
+#' The returned objects share one interface ([nie()], [nde()], [te()],
+#' [confint()], [bootstrap_mediation()], ...) for use by other medfit functions
+#' and dependent packages (probmed, RMediation, medrobust).
+#'
+#' The class returned depends on the structure. A single mediator gives a
+#' [MediationData] object, or an [InteractionMediationData] object when the
+#' outcome model has a treatment-by-mediator term. A `mediator` vector of
+#' length two or more gives a [SerialMediationData] or [ParallelMediationData]
+#' object; for lm/glm fits whose outcome model has a treatment-by-mediator term
+#' written with `:` or `*`, it gives a [JointMediationData] object with the
+#' joint natural effects of the mediators. Any other product term in a
+#' multi-mediator fit errors.
+#'
+#' ## Arguments for lm and glm models
+#'
+#' With `object` the fitted mediator model (the first mediator's model for
+#' several mediators), the lm/glm method takes:
+#'
+#' - `model_y`: the fitted outcome model. With several mediators include every
+#'   mediator, not only the last: omitting one that also affects the outcome
+#'   biases the others' coefficients.
+#' - `treatment`: name of the treatment variable.
+#' - `mediator`: name of the mediator, or an ordered character vector of two or
+#'   more mediator names.
+#' - `mediator_models`: list of the fitted models for mediators 2 to k, in
+#'   order; required whenever `mediator` has length two or more.
+#' - `structure`: `"auto"` (default), `"serial"`, or `"parallel"`; `"auto"`
+#'   classifies the mediators from the mediator models.
+#' - `decomposition`: `"auto"` (default) uses the four-way decomposition when
+#'   a single mediator's outcome model has a treatment-by-mediator term;
+#'   `"four_way"` requires that term; `"two_way"` ignores it and returns a
+#'   [MediationData] object.
+#' - `m_star`: the reference mediator level for the controlled direct effect
+#'   (default 0; for [JointMediationData] a scalar or a vector named by the
+#'   interacting mediators).
+#' - `vcov_fun`: function returning each model's covariance matrix (default
+#'   [stats::vcov()]; for example `sandwich::vcovHC`). Not supported for
+#'   [JointMediationData].
+#' - `outcome`, `data`: optional; detected from the models when omitted.
+#'
+#' The lavaan method takes a fitted lavaan model and the variable names; see
+#' `?extract_mediation_lavaan` for its arguments.
+#'
+#' ## Covariance of the estimates
+#'
+#' For lm/glm fits, each equation's block of `@vcov` is that model's own
+#' covariance. The blocks for different equations are stored as zero. This is
+#' exact for simple mediation, serial chains, and the four-way model, whose
+#' later equations contain every regressor of the earlier ones, but for
+#' parallel mediators it leaves out the covariance between their `a` paths.
+#' [JointMediationData] stores the full stacked least-squares covariance, and a
+#' lavaan fit estimates all equations jointly, so for the same data the
+#' intervals can differ between engines.
+#'
+#' The four-way effects that contain a covariate mean (`int_ref`, the NDE and
+#' the total effect) treat that mean as a fixed constant, so their standard
+#' errors and intervals are conditional on the observed covariates. They omit
+#' the sampling variance of the estimated mean, `theta3 * gamma` times the
+#' variance of the covariate mean, so they can understate the uncertainty of a
+#' population-average effect. CDE, `int_med`, PIE and the NIE do not depend on
+#' the mean. For population-average standard errors set
+#' `options(medfit.covariate_mean_variance = TRUE)`: `tidy()` and `confint()` then add the
+#' variance of the estimated covariate mean,
+#' `(theta3 * gamma)^2` times the variance of the covariate mean (case-weighted
+#' when the fit has weights), to `int_ref`, the NDE and the total effect; the
+#' default stays conditional, as lavaan's `:=` and the glm route are. Or
+#' resample rows with [bootstrap_mediation()] (`method = "nonparametric"`).
+#'
+#' ## Coefficient names
+#'
+#' The simple single-mediator [MediationData] from lm/glm fits names three
+#' coefficients `m_<treatment>`, `y_<mediator>` and `y_<treatment>`
+#' (`m_X`, `y_M` and `y_X` for variables `X` and `M`), and code that looks
+#' coefficients up by name, such as the parametric bootstrap in probmed, relies on
+#' them. The lavaan method adds the same three names to `@estimates` and
+#' `@vcov` for an observed, continuous treatment, mediator and outcome. Each is
+#' a second name for the `a`, `b` or `c_prime` path, with the same estimate and
+#' covariances, appended after the existing rows. A lavaan fit with a latent or
+#' ordered treatment, mediator or outcome, and any extraction with
+#' `standardized = TRUE`, gets none of the three and works with the plugin
+#' estimators only. Serial, parallel and four-way objects are not
+#' affected.
 #'
 #' @examples
 #' \donttest{
-#' # Simulate data with a single mediator (X -> M -> Y)
-#' set.seed(123)
-#' n <- 200
-#' X <- rnorm(n)
-#' M <- 0.5 * X + rnorm(n)
-#' Y <- 0.3 * M + 0.2 * X + rnorm(n)
-#' dat <- data.frame(X = X, M = M, Y = Y)
-#'
-#' # Extract the mediation structure from fitted lm models
-#' fit_m <- lm(M ~ X, data = dat)
-#' fit_y <- lm(Y ~ X + M, data = dat)
+#' # Extract the mediation structure from fitted lm models, using the
+#' # simulated mediation_demo data bundled with medfit
+#' fit_m <- lm(mediator1 ~ treatment + covariate1 + covariate2,
+#'             data = mediation_demo)
+#' fit_y <- lm(outcome ~ treatment + mediator1 + covariate1 + covariate2,
+#'             data = mediation_demo)
 #' med_data <- extract_mediation(fit_m, model_y = fit_y,
-#'                               treatment = "X", mediator = "M")
+#'                               treatment = "treatment", mediator = "mediator1")
+#' }
+#'
+#' \donttest{
+#' if (requireNamespace("lme4", quietly = TRUE)) {
+#' # Treatment assigned to whole clusters (needs lme4); formulas hold fixed
+#' # effects only, the engine adds the random cluster intercept
+#' set.seed(1)
+#' J <- 30
+#' id <- rep(seq_len(J), each = 6)
+#' cdat <- data.frame(school = factor(id), X = sample(rep(0:1, J / 2))[id])
+#' cdat$M <- 0.5 * cdat$X + rnorm(J, sd = 0.5)[id] + rnorm(J * 6)
+#' cdat$Y <- 0.2 * cdat$X + 0.4 * cdat$M + rnorm(J, sd = 0.5)[id] + rnorm(J * 6)
+#' # The outcome model carries the mediator as its within-cluster deviation
+#' # plus the observed cluster mean
+#' cdat$M_bar <- ave(cdat$M, cdat$school)
+#' cdat$M_w <- cdat$M - cdat$M_bar
+#' fit_m <- lme4::lmer(M ~ X + (1 | school), data = cdat)
+#' fit_y <- lme4::lmer(Y ~ X + M_w + M_bar + (1 | school), data = cdat)
+#' cluster_med <- extract_mediation(fit_m, model_y = fit_y, treatment = "X",
+#'                                  mediator = "M", cluster = "school")
+#' nie(cluster_med)
+#' }
 #' }
 #'
 #' @seealso [MediationData], [fit_mediation()], [bootstrap_mediation()]
@@ -63,209 +188,3 @@ extract_mediation <- S7::new_generic(
   "extract_mediation",
   dispatch_args = "object"
 )
-
-
-#' Fit Mediation Models
-#'
-#' @description
-#' Fit mediation models using a specified modeling engine. This function
-#' provides a convenient formula-based interface for fitting both the
-#' mediator and outcome models simultaneously.
-#'
-#' @param formula_y Formula for outcome model (e.g., `Y ~ X + M + C`)
-#' @param formula_m Formula for mediator model (e.g., `M ~ X + C`)
-#' @param data Data frame containing all variables
-#' @param treatment Character string: name of treatment variable
-#' @param mediator Character string: name of mediator variable
-#' @param engine Character string: modeling engine to use. Options:
-#'   - `"glm"`: Generalized linear models (current)
-#'   - `"lmer"`: Mixed-effects models (future)
-#'   - `"brms"`: Bayesian regression models (future)
-#' @param family_y Family object for outcome model (default: `gaussian()`)
-#' @param family_m Family object for mediator model (default: `gaussian()`)
-#' @param ... Additional arguments passed to the engine-specific function
-#'
-#' @return A [MediationData] object containing the fitted mediation structure
-#'
-#' @details
-#' The `fit_mediation()` function fits both the mediator model and outcome
-#' model using the specified engine, then extracts the mediation structure
-#' using [extract_mediation()].
-#'
-#' ## Supported Engines
-#'
-#' **GLM** (`engine = "glm"`):
-#' - Fits models using `stats::glm()`
-#' - Supports all GLM families (gaussian, binomial, poisson, etc.)
-#' - For Gaussian models, extracts residual variances
-#'
-#' **Future Engines**:
-#' - `"lmer"`: Mixed-effects models via lme4
-#' - `"brms"`: Bayesian models via brms
-#'
-#' ## Model Specification
-#'
-#' The formulas should follow standard R formula syntax:
-#' - `formula_m`: Mediator model (e.g., `M ~ X + C1 + C2`)
-#' - `formula_y`: Outcome model (e.g., `Y ~ X + M + C1 + C2`)
-#'
-#' The mediator must appear in `formula_y`, and the treatment must appear
-#' in both formulas.
-#'
-#' @examples
-#' \dontrun{
-#' # Fit Gaussian mediation model
-#' med_data <- fit_mediation(
-#'   formula_y = Y ~ X + M + C,
-#'   formula_m = M ~ X + C,
-#'   data = mydata,
-#'   treatment = "X",
-#'   mediator = "M",
-#'   engine = "glm"
-#' )
-#'
-#' # Fit with binary outcome
-#' med_data <- fit_mediation(
-#'   formula_y = Y ~ X + M + C,
-#'   formula_m = M ~ X + C,
-#'   data = mydata,
-#'   treatment = "X",
-#'   mediator = "M",
-#'   engine = "glm",
-#'   family_y = binomial()
-#' )
-#' }
-#'
-#' @seealso [MediationData], [extract_mediation()], [bootstrap_mediation()]
-#' @export
-fit_mediation <- function(formula_y,
-                          formula_m,
-                          data,
-                          treatment,
-                          mediator,
-                          engine = "glm",
-                          family_y = stats::gaussian(),
-                          family_m = stats::gaussian(),
-                          ...) {
-  # This is a regular function, not an S7 generic
-  # Implementation will be in fit-glm.R and other engine files
-  stop("fit_mediation() not yet implemented. See planning/medfit-roadmap.md")
-}
-
-
-#' Perform Bootstrap Inference for Mediation Statistics
-#'
-#' @description
-#' Conduct bootstrap inference to compute confidence intervals for
-#' mediation statistics. Supports parametric, nonparametric, and
-#' plugin methods.
-#'
-#' @param statistic_fn Function that computes the statistic of interest.
-#'   - For parametric bootstrap: receives parameter vector, returns scalar
-#'   - For nonparametric bootstrap: receives data frame, returns scalar
-#'   - For plugin: receives parameter vector, returns scalar
-#' @param method Character string: bootstrap method. Options:
-#'   - `"parametric"`: Sample from multivariate normal (fast, assumes normality)
-#'   - `"nonparametric"`: Resample data and refit (robust, slower)
-#'   - `"plugin"`: Point estimate only, no CI (fastest)
-#' @param mediation_data [MediationData] object (required for parametric/plugin)
-#' @param data Data frame (required for nonparametric bootstrap)
-#' @param n_boot Integer: number of bootstrap samples (default: 1000)
-#' @param ci_level Numeric: confidence level between 0 and 1 (default: 0.95)
-#' @param parallel Logical: use parallel processing? (default: FALSE)
-#' @param ncores Integer: number of cores for parallel processing.
-#'   If NULL, uses `detectCores() - 1`
-#' @param seed Integer: random seed for reproducibility (optional but recommended)
-#' @param ... Additional arguments (reserved for future use)
-#'
-#' @return A [BootstrapResult] object containing:
-#'   - Point estimate
-#'   - Confidence interval bounds
-#'   - Bootstrap distribution (for parametric and nonparametric)
-#'   - Method used
-#'
-#' @details
-#' ## Bootstrap Methods
-#'
-#' **Parametric Bootstrap** (`method = "parametric"`):
-#' - Samples parameter vectors from \eqn{N(\hat{\theta}, \hat{\Sigma})}{N(theta-hat, Sigma-hat)}
-#' - Fast and efficient
-#' - Assumes asymptotic normality of parameters
-#' - Recommended for most applications with n > 50
-#'
-#' **Nonparametric Bootstrap** (`method = "nonparametric"`):
-#' - Resamples observations with replacement
-#' - Refits models for each bootstrap sample
-#' - More robust, no normality assumption
-#' - Computationally intensive
-#' - Use when normality is questionable or n is small
-#'
-#' **Plugin Estimator** (`method = "plugin"`):
-#' - Computes point estimate only
-#' - No confidence interval
-#' - Fastest method
-#' - Use for quick checks or when CI not needed
-#'
-#' ## Parallel Processing
-#'
-#' Set `parallel = TRUE` to use multiple cores:
-#' - Automatically detects available cores
-#' - Falls back to sequential if parallel fails
-#' - Seed handling ensures reproducibility
-#'
-#' ## Reproducibility
-#'
-#' Always set a seed for reproducible results:
-#' ```r
-#' bootstrap_mediation(..., seed = 12345)
-#' ```
-#'
-#' @examples
-#' \dontrun{
-#' # Parametric bootstrap for indirect effect
-#' result <- bootstrap_mediation(
-#'   statistic_fn = function(theta) theta["a"] * theta["b"],
-#'   method = "parametric",
-#'   mediation_data = med_data,
-#'   n_boot = 5000,
-#'   ci_level = 0.95,
-#'   seed = 12345
-#' )
-#'
-#' # Nonparametric bootstrap with parallel processing
-#' result <- bootstrap_mediation(
-#'   statistic_fn = function(data) {
-#'     # Refit models and compute statistic
-#'     # ...
-#'   },
-#'   method = "nonparametric",
-#'   data = mydata,
-#'   n_boot = 5000,
-#'   parallel = TRUE,
-#'   seed = 12345
-#' )
-#'
-#' # Plugin estimator (no CI)
-#' result <- bootstrap_mediation(
-#'   statistic_fn = function(theta) theta["a"] * theta["b"],
-#'   method = "plugin",
-#'   mediation_data = med_data
-#' )
-#' }
-#'
-#' @seealso [BootstrapResult], [MediationData], [extract_mediation()]
-#' @export
-bootstrap_mediation <- function(statistic_fn,
-                                method = c("parametric", "nonparametric", "plugin"),
-                                mediation_data = NULL,
-                                data = NULL,
-                                n_boot = 1000,
-                                ci_level = 0.95,
-                                parallel = FALSE,
-                                ncores = NULL,
-                                seed = NULL,
-                                ...) {
-  # This is a regular function, not an S7 generic
-  # Implementation will be in bootstrap.R
-  stop("bootstrap_mediation() not yet implemented. See planning/medfit-roadmap.md")
-}
